@@ -40,17 +40,19 @@ python3 -m http.server 8080
 
 ## Structure
 
+`index.html` is the built game: one file with the CSS and all seven JS modules inlined, so the page loads with zero extra requests. The modules are kept as separate commented sections inside it, in this order:
+
 ```
-index.html        boot + canvas
-style.css         page chrome, letterboxing
-core.js           utilities, storage, synthesised sound
-art.js            themes, 30 vector items, drawing helpers
-levels.js         level generation and difficulty curve
-sdk.js            portal adapter (Poki wired, CrazyGames stubbed)
-game.js           belt, shelves, combos, upgrades, rendering
-ui.js             menus, level select, shop, overlays
-main.js           resize, pointer plumbing, main loop
+core.js    utilities, storage, synthesised sound
+art.js     themes, 30 vector items, drawing helpers
+levels.js  level generation and difficulty curve
+sdk.js     portal adapter (Poki wired, CrazyGames stubbed)
+game.js    belt, shelves, combos, upgrades, rendering
+ui.js      menus, level select, shop, overlays
+main.js    resize, pointer plumbing, main loop
 ```
+
+The page also loads the Poki SDK from Poki's CDN, which is the only external request and is required for the portal build.
 
 ## Licence
 
