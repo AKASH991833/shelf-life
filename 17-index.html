@@ -1,0 +1,1800 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shelf Life</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#101a2b">
+<meta name="description" content="Shelf Life - a satisfying supermarket sorting puzzle. Sort the belt, fill the shelves, keep the shop running.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2318324a'/%3E%3Crect x='12' y='26' width='40' height='6' rx='3' fill='%23e8b878'/%3E%3Crect x='12' y='40' width='40' height='6' rx='3' fill='%23e8b878'/%3E%3Ccircle cx='24' cy='20' r='7' fill='%23e04b42'/%3E%3Crect x='34' y='12' width='14' height='16' rx='3' fill='%23fdfdfd'/%3E%3C/svg%3E">
+<style>
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{width:100%;height:100%;overflow:hidden;background:#0b1220;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  -webkit-user-select:none;user-select:none;touch-action:none;overscroll-behavior:none}
+#frame{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+  background:radial-gradient(circle at 50% 35%,#1b2740 0%,#0b1220 70%)}
+canvas{display:block;touch-action:none;outline:none;
+  box-shadow:0 24px 70px rgba(0,0,0,.55);border-radius:18px;background:#132038}
+@media (max-width:520px){canvas{border-radius:0;box-shadow:none}}
+
+</style>
+<script src="https://game-cdn.poki.com/scripts/v2/poki-sdk.js" onerror="window.__pokiMissing=true"></script>
+</head>
+<body>
+<div id="frame">
+  <canvas id="game" width="720" height="1280"></canvas>
+</div>
+<script>
+/* ===== core.js ===== */
+/* Shelf Life - core utilities, storage and sound */
+(function () {
+  var SL = (window.SL = window.SL || {});
+
+  SL.W = 720; SL.H = 1280;
+  SL.clamp = function (v, a, b) { return v < a ? a : v > b ? b : v; };
+  SL.lerp = function (a, b, t) { return a + (b - a) * t; };
+  SL.rand = function (a, b) { return a + Math.random() * (b - a); };
+  SL.randInt = function (a, b) { return Math.floor(a + Math.random() * (b - a + 1)); };
+  SL.pick = function (a) { return a[Math.floor(Math.random() * a.length)]; };
+  SL.dist = function (x1, y1, x2, y2) { var dx = x2 - x1, dy = y2 - y1; return Math.sqrt(dx * dx + dy * dy); };
+  SL.easeOutCubic = function (t) { return 1 - Math.pow(1 - t, 3); };
+  SL.easeOutBack = function (t) { var c = 1.70158; return 1 + (c + 1) * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2); };
+  SL.easeInOut = function (t) { return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; };
+
+  /* ---------- storage: never throws (incognito, blocked cookies) ---------- */
+  var KEY = 'shelflife.save.v1';
+  var mem = null;
+  SL.store = {
+    read: function () {
+      if (mem) return mem;
+      var d = null;
+      try { var raw = window.localStorage.getItem(KEY); if (raw) d = JSON.parse(raw); } catch (e) { d = null; }
+      mem = d || null;
+      return mem;
+    },
+    write: function (data) {
+      mem = data;
+      try { window.localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) { /* private mode: keep in memory */ }
+    },
+    clear: function () {
+      mem = null;
+      try { window.localStorage.removeItem(KEY); } catch (e) {}
+    }
+  };
+
+  /* ---------- sound: tiny synth, no audio files ---------- */
+  var Sound = (SL.Sound = {
+    ctx: null, master: null, muted: false, ready: false,
+    init: function () {
+      if (this.ctx) { this.resume(); return; }
+      try {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        this.ctx = new AC();
+        this.master = this.ctx.createGain();
+        this.master.gain.value = 0.55;
+        this.master.connect(this.ctx.destination);
+        this.ready = true;
+      } catch (e) { this.ready = false; }
+    },
+    resume: function () { if (this.ctx && this.ctx.state === 'suspended') { try { this.ctx.resume(); } catch (e) {} } },
+    setMuted: function (m) { this.muted = !!m; if (this.master) this.master.gain.value = m ? 0 : 0.55; },
+    tone: function (freq, dur, type, vol, delay, slideTo) {
+      if (!this.ready || this.muted) return;
+      var t0 = this.ctx.currentTime + (delay || 0);
+      var o = this.ctx.createOscillator();
+      var g = this.ctx.createGain();
+      o.type = type || 'sine';
+      o.frequency.setValueAtTime(freq, t0);
+      if (slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(40, slideTo), t0 + dur);
+      var v = vol == null ? 0.3 : vol;
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(v, t0 + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      o.connect(g); g.connect(this.master);
+      o.start(t0); o.stop(t0 + dur + 0.03);
+    },
+    noise: function (dur, vol, delay, hp) {
+      if (!this.ready || this.muted) return;
+      var t0 = this.ctx.currentTime + (delay || 0);
+      var len = Math.max(1, Math.floor(this.ctx.sampleRate * dur));
+      var buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      var d = buf.getChannelData(0);
+      for (var i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2);
+      var src = this.ctx.createBufferSource(); src.buffer = buf;
+      var f = this.ctx.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = hp || 900;
+      var g = this.ctx.createGain(); g.gain.value = vol == null ? 0.12 : vol;
+      src.connect(f); f.connect(g); g.connect(this.master); src.start(t0);
+    },
+    click: function () { this.tone(520, 0.06, 'triangle', 0.16); },
+    pickup: function () { this.tone(420, 0.07, 'sine', 0.16, 0, 620); },
+    place: function () { this.tone(300, 0.09, 'triangle', 0.2, 0, 200); this.noise(0.06, 0.05, 0, 1600); },
+    wrong: function () { this.tone(160, 0.16, 'sawtooth', 0.13, 0, 90); },
+    bin: function () { this.noise(0.14, 0.1, 0, 700); this.tone(180, 0.1, 'sine', 0.1, 0.02, 110); },
+    coin: function (n) {
+      var base = 880 * Math.pow(1.06, Math.min(n || 0, 8));
+      this.tone(base, 0.07, 'square', 0.09);
+      this.tone(base * 1.5, 0.09, 'square', 0.07, 0.06);
+    },
+    complete: function (step) {
+      var s = step || 0;
+      var notes = [523.25, 659.25, 783.99, 1046.5];
+      var n = notes[Math.min(s, notes.length - 1)];
+      this.tone(n, 0.18, 'sine', 0.22);
+      this.tone(n * 1.5, 0.22, 'triangle', 0.1, 0.04);
+      this.tone(n * 2, 0.3, 'sine', 0.06, 0.08);
+    },
+    win: function () {
+      var self = this;
+      [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach(function (f, i) {
+        self.tone(f, 0.3, 'triangle', 0.18, i * 0.09);
+      });
+      self.tone(1567.98, 0.5, 'sine', 0.12, 0.45);
+    },
+    lose: function () {
+      var self = this;
+      [392, 330, 262, 196].forEach(function (f, i) { self.tone(f, 0.28, 'sine', 0.2, i * 0.13); });
+    },
+    upgrade: function () {
+      this.tone(660, 0.12, 'square', 0.1);
+      this.tone(990, 0.18, 'square', 0.1, 0.09);
+    }
+  });
+})();
+
+/* ===== art.js ===== */
+/* Shelf Life - vector art. Everything is drawn, nothing is downloaded. */
+(function () {
+  var SL = window.SL;
+  var OUT = '#2a2438';
+
+  function c(x, y, r, f) { return { k: 'c', x: x, y: y, r: r, f: f }; }
+  function e(x, y, rx, ry, f, rot) { return { k: 'e', x: x, y: y, rx: rx, ry: ry, f: f, rot: rot || 0 }; }
+  function r(x, y, w, h, rad, f, rot) { return { k: 'r', x: x, y: y, w: w, h: h, rad: rad, f: f, rot: rot || 0 }; }
+  function p(pts, f) { return { k: 'p', pts: pts, f: f }; }
+  function l(x1, y1, x2, y2, w, f) { return { k: 'l', x1: x1, y1: y1, x2: x2, y2: y2, w: w, f: f }; }
+  var HI = 'rgba(255,255,255,.30)';
+  var HI2 = 'rgba(255,255,255,.16)';
+  var DARK = 'rgba(0,0,0,.14)';
+
+  SL.THEMES = {
+    grocery: { name: 'Fresh Market', wall: '#d9f2e3', wall2: '#bfe7d1', floor: '#7fbf9a', shelf: '#e8b878', shelfDark: '#c08f52', accent: '#2f9e63', panel: '#1f6b45', ink: '#123b28' },
+    pharmacy: { name: 'Corner Chemist', wall: '#e2f0f7', wall2: '#c8e3f0', floor: '#8fb8cf', shelf: '#f2f6fa', shelfDark: '#c6d5e2', accent: '#1f8fb8', panel: '#155e7d', ink: '#0f3346' },
+    hardware: { name: 'Tool Shed', wall: '#f7e6d2', wall2: '#eed3b4', floor: '#b98d63', shelf: '#c9a06b', shelfDark: '#9a744a', accent: '#d97a2b', panel: '#8a4a17', ink: '#432312' },
+    bakery: { name: 'Morning Bake', wall: '#fbeedb', wall2: '#f6dfc2', floor: '#cf9c6d', shelf: '#d9a86e', shelfDark: '#ab7c48', accent: '#c96a3c', panel: '#7d3f22', ink: '#3f2012' },
+    stationery: { name: 'Paper & Pen', wall: '#e9e6fb', wall2: '#d5d0f4', floor: '#9a92cf', shelf: '#c9c2ee', shelfDark: '#9d94d3', accent: '#6b5bd6', panel: '#423a94', ink: '#241f5c' }
+  };
+
+  var ITEMS = {
+    /* ---- grocery ---- */
+    apple: { t: 'grocery', n: 'Apple', s: [c(0, 6, 35, '#e04b42'), p([[-2, -26], [6, -42], [16, -38], [10, -24]], '#4f8a3d'), r(-3, -40, 6, 16, 3, '#6b4a2f'), e(-13, -6, 11, 7, HI)] },
+    milk: { t: 'grocery', n: 'Milk', s: [p([[-30, -18], [0, -40], [30, -18], [30, 38], [-30, 38]], '#fdfdfd'), r(-30, -6, 60, 20, 2, '#4f8fd6'), e(-16, 6, 8, 10, HI2), p([[-30, -18], [0, -40], [30, -18]], '#e8eef5')] },
+    bread: { t: 'grocery', n: 'Bread', s: [r(-34, -12, 68, 48, 18, '#e2a45c'), p([[-34, -12], [-26, -34], [26, -34], [34, -12]], '#f0bb74'), l(-16, -4, -16, 26, 4, '#c8863f'), l(0, -8, 0, 28, 4, '#c8863f'), l(16, -4, 16, 26, 4, '#c8863f'), e(-18, -20, 9, 5, HI2)] },
+    carrot: { t: 'grocery', n: 'Carrot', s: [p([[-15, -16], [15, -16], [2, 42]], '#e8792b'), p([[-15, -16], [-4, -10], [-2, 40]], '#f59a4b'), p([[-8, -16], [-16, -42], [-2, -30]], '#4f8a3d'), p([[6, -16], [10, -44], [18, -28]], '#5f9c48'), p([[-2, -16], [-6, -40], [4, -30]], '#3f7a32'), l(-6, 6, 4, 10, 3, '#b9581c'), l(-4, 20, 4, 24, 3, '#b9581c')] },
+    bottle: { t: 'grocery', n: 'Water', s: [r(-16, -12, 32, 52, 10, '#bfe6f7'), r(-10, -34, 20, 24, 6, '#8ec9e8'), r(-12, -44, 24, 12, 5, '#3f7fb0'), r(-16, 4, 32, 16, 3, '#eef7ff'), e(-8, 12, 5, 7, HI)] },
+    cheese: { t: 'grocery', n: 'Cheese', s: [p([[-34, 26], [-34, 2], [10, -34], [34, -34], [34, 26]], '#f2c14e'), p([[-34, 2], [10, -34], [34, -34], [34, -12], [-10, -2]], '#ffd76e'), c(-12, 10, 7, '#e2a92f'), c(12, 14, 5, '#e2a92f'), c(20, -4, 6, '#e2a92f')] },
+    /* ---- pharmacy ---- */
+    pills: { t: 'pharmacy', n: 'Pills', s: [r(-22, -6, 44, 44, 9, '#f7fafc'), r(-26, -32, 52, 20, 7, '#1f8fb8'), r(-18, 4, 36, 22, 4, '#dbeaf3'), l(-10, 10, 10, 10, 3, '#8fbcd0'), l(-10, 18, 4, 18, 3, '#8fbcd0'), e(-14, -2, 7, 4, HI2)] },
+    blister: { t: 'pharmacy', n: 'Tablets', s: [r(-32, -28, 64, 56, 8, '#ffffff'), c(-16, -10, 11, '#e8eef2'), c(16, -10, 11, '#e8eef2'), c(-16, 12, 11, '#e8eef2'), c(16, 12, 11, '#e8eef2'), c(-16, -10, 7, '#d3dde4'), c(16, 12, 7, '#d3dde4'), r(-32, -28, 64, 12, 6, '#1f8fb8')] },
+    syrup: { t: 'pharmacy', n: 'Syrup', s: [r(-20, -16, 40, 56, 12, '#c96a86'), r(-13, -34, 26, 20, 6, '#8e4257'), r(-16, -44, 32, 12, 4, '#e0e6ea'), r(-20, 6, 40, 20, 4, '#f2e8ea'), l(-6, -6, 6, -6, 3, '#f7d6de'), l(-6, 4, 6, 4, 3, '#f7d6de')] },
+    tube: { t: 'pharmacy', n: 'Ointment', s: [p([[-22, 30], [22, 30], [18, -22], [-18, -22]], '#f4f7f9'), r(-12, -40, 24, 20, 4, '#1f8fb8'), r(-24, 26, 48, 12, 5, '#dfe7ec'), l(-8, 0, 8, 0, 4, '#c3d3dc'), l(-8, 12, 8, 12, 4, '#c3d3dc')] },
+    box: { t: 'pharmacy', n: 'Plasters', s: [r(-34, -24, 68, 48, 6, '#ffffff'), r(-34, -24, 68, 16, 6, '#e0574f'), r(-6, -8, 12, 26, 3, '#e0574f'), r(-16, 2, 32, 10, 3, '#e0574f'), l(-24, 12, 24, 12, 3, '#e3eaee')] },
+    flask: { t: 'pharmacy', n: 'Tonic', s: [p([[-14, -30], [14, -30], [14, 0], [30, 30], [-30, 30], [-14, 0]], '#d8eef7'), r(-16, -42, 32, 14, 4, '#1f8fb8'), p([[-26, 16], [26, 16], [30, 30], [-30, 30]], '#7fc9e0'), c(0, 8, 5, '#ffffff'), e(-8, 22, 8, 4, HI2)] },
+    /* ---- hardware ---- */
+    hammer: { t: 'hardware', n: 'Hammer', s: [r(-6, -10, 12, 52, 5, '#c08a55'), r(-34, -34, 68, 26, 8, '#8d97a6'), r(-34, -34, 20, 26, 6, '#6f7a89'), r(-30, -30, 60, 8, 4, '#b3bcc8'), l(-2, 20, 2, 40, 3, '#8e5f38')] },
+    screwdriver: { t: 'hardware', n: 'Screwdriver', s: [r(-10, -12, 20, 46, 9, '#e0574f'), r(-8, -34, 16, 26, 6, '#c9d1da'), p([[-4, -34], [4, -34], [0, -46]], '#aab4c0'), l(-4, 0, 4, 0, 3, '#f6b6b2'), l(-4, 12, 4, 12, 3, '#f6b6b2')] },
+    wrench: { t: 'hardware', n: 'Wrench', s: [p([[-11, 44], [-11, -6], [-26, -20], [-26, -38], [-14, -46], [-5, -32], [5, -32], [14, -46], [26, -38], [26, -20], [11, -6], [11, 44]], '#9aa5b4'), p([[-5, 38], [5, 38], [5, 30], [-5, 30]], '#2a2438'), e(-4, -18, 8, 20, HI2)] },
+    bolt: { t: 'hardware', n: 'Bolt', s: [p([[0, -38], [33, -19], [33, 19], [0, 38], [-33, 19], [-33, -19]], '#b8c0cb'), p([[0, -26], [23, -13], [23, 13], [0, 26], [-23, 13], [-23, -13]], '#8d97a6'), c(0, 0, 13, '#2a2438'), c(0, 0, 9, '#4a5464'), e(-14, -16, 8, 5, HI)] },
+    paint: { t: 'hardware', n: 'Paint', s: [r(-30, -24, 60, 56, 8, '#d9782f'), r(-32, -34, 64, 16, 6, '#b8c0cb'), r(-26, -28, 52, 10, 4, '#e8955a'), l(-30, -34, -30, -20, 4, '#9aa5b4'), l(30, -34, 30, -20, 4, '#9aa5b4'), e(-14, 0, 8, 14, HI2), r(-22, 24, 44, 8, 4, '#b8611f')] },
+    tape: { t: 'hardware', n: 'Tape', s: [c(0, 0, 36, '#c9d1da'), c(0, 0, 18, '#2a2438'), c(0, 0, 14, '#e9eef4'), c(0, 0, 4, '#2a2438'), e(-12, -14, 12, 6, HI2), r(18, -34, 14, 10, 3, '#f2c14e')] },
+    /* ---- bakery ---- */
+    croissant: { t: 'bakery', n: 'Croissant', s: [p([[-38, 12], [-30, -12], [-10, -24], [10, -24], [30, -12], [38, 12], [22, 18], [10, 6], [0, 16], [-10, 6], [-22, 18]], '#e0a353'), p([[-22, -14], [-8, -22], [8, -22], [22, -14], [16, -4], [0, 2], [-16, -4]], '#f0bd74'), l(-14, 2, -6, 12, 3, '#c2863c'), l(0, 4, 0, 14, 3, '#c2863c'), l(14, 2, 6, 12, 3, '#c2863c')] },
+    donut: { t: 'bakery', n: 'Donut', s: [c(0, 0, 36, '#d98f4f'), c(0, 0, 26, '#f6b8c8'), c(0, 0, 12, '#2a2438'), c(0, 0, 9, '#132038'), c(-16, -14, 4, '#f2e14e'), c(10, -18, 4, '#8ed4e8'), c(18, 8, 4, '#f2e14e'), c(-8, 16, 4, '#8ed4e8'), e(-14, -18, 12, 6, HI2)] },
+    cupcake: { t: 'bakery', n: 'Cupcake', s: [p([[-26, 0], [26, 0], [18, 36], [-18, 36]], '#e0b980'), p([[-28, 0], [-18, -18], [0, -12], [18, -18], [28, 0]], '#f6b8c8'), c(-8, -18, 8, '#f9cdd7'), c(8, -18, 8, '#f9cdd7'), c(0, -26, 8, '#f9cdd7'), c(0, -36, 6, '#e0574f'), l(-12, 10, -12, 28, 3, '#c99a5c'), l(0, 10, 0, 28, 3, '#c99a5c'), l(12, 10, 12, 28, 3, '#c99a5c')] },
+    cakeslice: { t: 'bakery', n: 'Cake', s: [p([[-32, 34], [32, 34], [10, -30], [-10, -30]], '#f3d9b0'), p([[-32, 34], [32, 34], [30, 22], [-30, 22]], '#e0b980'), p([[-32, 22], [32, 22], [12, -18], [-12, -18]], '#f6b8c8'), c(0, -34, 7, '#e0574f'), l(-6, 8, 6, 8, 3, '#d9b184'), l(-4, 0, 4, 0, 3, '#d9b184')] },
+    baguette: { t: 'bakery', n: 'Baguette', s: [e(0, 4, 40, 20, '#dfa963', -18), e(0, 2, 34, 14, '#f0bd74', -18), l(-18, -6, -8, 4, 4, '#c2863c'), l(-2, -2, 8, 8, 4, '#c2863c'), l(14, 2, 24, 12, 4, '#c2863c')] },
+    cookie: { t: 'bakery', n: 'Cookie', s: [c(0, 0, 36, '#d9a464'), c(-12, -12, 6, '#6b4a2f'), c(12, -8, 5, '#6b4a2f'), c(4, 14, 6, '#6b4a2f'), c(-18, 10, 4, '#6b4a2f'), c(18, 16, 4, '#6b4a2f'), e(-14, -18, 12, 6, HI2)] },
+    /* ---- stationery ---- */
+    pencil: { t: 'stationery', n: 'Pencil', s: [r(-10, -32, 20, 52, 3, '#f2c14e'), r(-10, 20, 20, 10, 2, '#f0e0c0'), p([[-10, 30], [10, 30], [0, 44]], '#e0b980'), p([[-3, 38], [3, 38], [0, 44]], '#2a2438'), r(-10, -40, 20, 10, 3, '#e0574f'), l(-4, -24, 4, -24, 3, '#d9a63a'), l(-4, -8, 4, -8, 3, '#d9a63a')] },
+    notebook: { t: 'stationery', n: 'Notebook', s: [r(-28, -34, 56, 68, 5, '#6b5bd6'), r(-20, -30, 44, 60, 3, '#ffffff'), l(-16, -16, 16, -16, 3, '#c9c2ee'), l(-16, -4, 16, -4, 3, '#c9c2ee'), l(-16, 8, 10, 8, 3, '#c9c2ee'), c(-24, -24, 3, '#f2f4f8'), c(-24, -8, 3, '#f2f4f8'), c(-24, 8, 3, '#f2f4f8'), c(-24, 24, 3, '#f2f4f8')] },
+    eraser: { t: 'stationery', n: 'Eraser', s: [r(-30, -16, 60, 34, 6, '#f6b8c8'), r(-30, 4, 60, 14, 6, '#f2f4f8'), r(-24, -20, 48, 8, 4, 'rgba(255,255,255,.5)'), l(-14, 0, 14, 0, 3, '#e0a0b4')] },
+    ruler: { t: 'stationery', n: 'Ruler', s: [r(-36, -18, 72, 30, 4, '#f2d98e'), l(-28, -18, -28, -6, 3, '#c9a94e'), l(-16, -18, -16, -6, 3, '#c9a94e'), l(-4, -18, -4, -6, 3, '#c9a94e'), l(8, -18, 8, -6, 3, '#c9a94e'), l(20, -18, 20, -6, 3, '#c9a94e'), l(-28, 4, -16, 4, 3, '#c9a94e'), l(-4, 4, 8, 4, 3, '#c9a94e'), r(-36, -18, 72, 6, 3, 'rgba(255,255,255,.35)')] },
+    glue: { t: 'stationery', n: 'Glue', s: [r(-16, -18, 32, 52, 8, '#f2f4f8'), r(-18, -32, 36, 18, 6, '#6b5bd6'), r(-12, -22, 24, 8, 3, '#e9e6fb'), r(-16, 4, 32, 14, 3, '#6b5bd6'), e(-6, 12, 5, 8, HI)] },
+    crayon: { t: 'stationery', n: 'Crayon', s: [r(-9, -30, 18, 50, 4, '#4fb8a8'), p([[-9, 20], [9, 20], [0, 40]], '#4fb8a8'), r(-9, -34, 18, 12, 3, '#2f8f80'), r(-9, -10, 18, 20, 2, '#e9e6fb'), l(-4, -4, 4, -4, 3, '#4fb8a8'), l(-4, 4, 4, 4, 3, '#4fb8a8')] }
+  };
+  SL.ITEMS = ITEMS;
+
+  function path(ctx, s) {
+    ctx.beginPath();
+    if (s.k === 'c') ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+    else if (s.k === 'e') ctx.ellipse(s.x, s.y, s.rx, s.ry, s.rot || 0, 0, Math.PI * 2);
+    else if (s.k === 'r') {
+      var rad = Math.min(s.rad || 0, Math.abs(s.w) / 2, Math.abs(s.h) / 2);
+      ctx.roundRect ? ctx.roundRect(s.x, s.y, s.w, s.h, rad) : ctx.rect(s.x, s.y, s.w, s.h);
+    } else if (s.k === 'p') {
+      ctx.moveTo(s.pts[0][0], s.pts[0][1]);
+      for (var i = 1; i < s.pts.length; i++) ctx.lineTo(s.pts[i][0], s.pts[i][1]);
+      ctx.closePath();
+    } else if (s.k === 'l') {
+      ctx.moveTo(s.x1, s.y1); ctx.lineTo(s.x2, s.y2);
+    }
+  }
+
+  function paint(ctx, shapes, scale, alpha) {
+    ctx.save();
+    ctx.scale(scale, scale);
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    for (var i = 0; i < shapes.length; i++) {
+      var s = shapes[i];
+      ctx.globalAlpha = alpha == null ? 1 : alpha;
+      if (s.k === 'l') {
+        ctx.strokeStyle = s.f; ctx.lineWidth = s.w; path(ctx, s); ctx.stroke();
+      } else {
+        ctx.fillStyle = s.f; path(ctx, s); ctx.fill();
+        if (alpha == null || alpha > 0.5) { ctx.strokeStyle = OUT; ctx.lineWidth = 3.6; ctx.stroke(); }
+      }
+    }
+    ctx.restore();
+  }
+  SL.paint = paint;
+
+  SL.drawItem = function (ctx, key, x, y, size, alpha, rot) {
+    var it = ITEMS[key]; if (!it) return;
+    var s = (size / 100);
+    ctx.save();
+    ctx.translate(x, y);
+    if (rot) ctx.rotate(rot);
+    paint(ctx, it.s, s, alpha);
+    ctx.restore();
+  };
+
+  /* Soft drop shadow under an item */
+  SL.itemShadow = function (ctx, x, y, size) {
+    ctx.save();
+    ctx.globalAlpha = 0.18;
+    ctx.fillStyle = '#000';
+    ctx.beginPath();
+    ctx.ellipse(x, y + size * 0.42, size * 0.34, size * 0.10, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  };
+
+  SL.roundRect = function (ctx, x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, w, h, r);
+    else {
+      ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+    }
+  };
+
+  SL.shadowText = function (ctx, text, x, y, size, color, align, weight) {
+    ctx.save();
+    ctx.font = (weight || '800') + ' ' + size + 'px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif';
+    ctx.textAlign = align || 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(0,0,0,.28)';
+    ctx.fillText(text, x, y + Math.max(2, size * 0.06));
+    ctx.fillStyle = color;
+    ctx.fillText(text, x, y);
+    ctx.restore();
+  };
+})();
+
+/* ===== levels.js ===== */
+/* Shelf Life - level generation. 40 levels, 5 shop themes, hand-tuned curve. */
+(function () {
+  var SL = window.SL;
+  var THEME_ORDER = ['grocery', 'pharmacy', 'hardware', 'bakery', 'stationery'];
+  var THEME_ITEMS = {
+    grocery: ['apple', 'milk', 'bread', 'carrot', 'bottle', 'cheese'],
+    pharmacy: ['pills', 'blister', 'syrup', 'tube', 'box', 'flask'],
+    hardware: ['hammer', 'screwdriver', 'wrench', 'bolt', 'paint', 'tape'],
+    bakery: ['croissant', 'donut', 'cupcake', 'cakeslice', 'baguette', 'cookie'],
+    stationery: ['pencil', 'notebook', 'eraser', 'ruler', 'glue', 'crayon']
+  };
+  SL.THEME_ORDER = THEME_ORDER;
+  SL.THEME_ITEMS = THEME_ITEMS;
+
+  function shuffle(a) {
+    for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)); var t = a[i]; a[i] = a[j]; a[j] = t; }
+    return a;
+  }
+
+  /* One level definition. Deterministic shape from the level number, with a
+     light shuffle so a retry is not a memory test. */
+  function build(n) {
+    var themeIdx = Math.min(4, Math.floor((n - 1) / 8));
+    var theme = THEME_ORDER[themeIdx];
+    var pool = THEME_ITEMS[theme].slice();
+    var tier = (n - 1) % 8;           /* 0..7 inside the theme */
+
+    var rackCount = SL.clamp(2 + Math.floor(n / 5), 2, 5);
+    var need = 2;
+    if (n >= 5) need = 3;
+    if (n >= 17) need = 4;
+    if (n >= 31) need = 4;
+    var speed = 46 + n * 2.4;
+    var spacing = Math.max(104, 168 - n * 1.5);
+    var decoys = n >= 9 ? Math.min(6, 1 + Math.floor((n - 9) / 6)) : 0;
+    var frozen = n >= 14 ? Math.min(4, 1 + Math.floor((n - 14) / 8)) : 0;
+
+    /* pick distinct rack items */
+    var picks = shuffle(pool.slice()).slice(0, rackCount);
+    var racks = picks.map(function (k) { return { item: k, need: need }; });
+
+    /* queue = exact fills + decoys, shuffled, but open with a matching item */
+    var queue = [];
+    racks.forEach(function (rk) { for (var i = 0; i < rk.need; i++) queue.push(rk.item); });
+    var spare = pool.filter(function (k) { return picks.indexOf(k) < 0; });
+    for (var d = 0; d < decoys && spare.length; d++) queue.push(spare[d % spare.length]);
+    queue = shuffle(queue);
+    /* guarantee a gentle start: first item is on the board */
+    var firstKey = racks[0].item;
+    var fi = queue.indexOf(firstKey);
+    if (fi > 0) { queue.splice(fi, 1); queue.unshift(firstKey); }
+
+    /* freeze a few later items */
+    var frozenIdx = {};
+    if (frozen > 0) {
+      for (var f = 0; f < frozen; f++) {
+        var idx = Math.floor(queue.length * (0.35 + 0.15 * f));
+        if (idx < queue.length) frozenIdx[idx] = true;
+      }
+    }
+
+    return {
+      n: n, theme: theme, themeIdx: themeIdx, tier: tier,
+      racks: racks, queue: queue, frozenIdx: frozenIdx,
+      speed: speed, spacing: spacing, hearts: 3,
+      name: themeName(theme) + ' ' + (tier + 1)
+    };
+  }
+
+  function themeName(t) {
+    return { grocery: 'Market', pharmacy: 'Chemist', hardware: 'Tool Shed', bakery: 'Bake', stationery: 'Stationery' }[t];
+  }
+
+  var LEVELS = [];
+  for (var i = 1; i <= 40; i++) LEVELS.push(build(i));
+  SL.LEVELS = LEVELS;
+  SL.levelFor = function (n) { return LEVELS[SL.clamp(n, 1, 40) - 1]; };
+  SL.rebuildLevel = function (n) { LEVELS[n - 1] = build(n); return LEVELS[n - 1]; };
+})();
+
+/* ===== sdk.js ===== */
+/* Shelf Life - portal adapter.
+   One thin interface; Poki is wired, CrazyGames sits behind the same calls.
+   Every call is a no-op when the SDK is absent (local, GitHub Pages, ad blockers). */
+(function () {
+  var SL = window.SL;
+  var playing = false;
+  var enabled = false;
+
+  var Portal = (SL.Portal = {
+    name: 'web',
+    adsAvailable: false,
+
+    init: function (done) {
+      var self = this;
+      var finish = function () { enabled = true; done && done(); };
+      if (window.PokiSDK && typeof window.PokiSDK.init === 'function') {
+        this.name = 'poki';
+        this.adsAvailable = true;
+        try {
+          window.PokiSDK.init().then(function () {
+            try { window.PokiSDK.setDebug && window.PokiSDK.setDebug(false); } catch (e) {}
+            finish();
+          }).catch(function () { finish(); });
+        } catch (e) { finish(); }
+        return;
+      }
+      if (window.CrazyGames && window.CrazyGames.SDK) {
+        this.name = 'crazygames';
+        this.adsAvailable = true;
+        try {
+          window.CrazyGames.SDK.init().then(finish).catch(finish);
+        } catch (e) { finish(); }
+        return;
+      }
+      this.name = 'web';
+      finish();
+    },
+
+    loadingFinished: function () {
+      if (this.name === 'poki' && window.PokiSDK && window.PokiSDK.gameLoadingFinished) {
+        try { window.PokiSDK.gameLoadingFinished(); } catch (e) {}
+      }
+      if (this.name === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK) {
+        try { window.CrazyGames.SDK.game.loadingStart(); window.CrazyGames.SDK.game.loadingStop(); } catch (e) {}
+      }
+    },
+
+    gameplayStart: function () {
+      if (playing) return;
+      playing = true;
+      if (this.name === 'poki' && window.PokiSDK && window.PokiSDK.gameplayStart) {
+        try { window.PokiSDK.gameplayStart(); } catch (e) {}
+      }
+      if (this.name === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK) {
+        try { window.CrazyGames.SDK.game.gameplayStart(); } catch (e) {}
+      }
+    },
+
+    gameplayStop: function () {
+      if (!playing) return;
+      playing = false;
+      if (this.name === 'poki' && window.PokiSDK && window.PokiSDK.gameplayStop) {
+        try { window.PokiSDK.gameplayStop(); } catch (e) {}
+      }
+      if (this.name === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK) {
+        try { window.CrazyGames.SDK.game.gameplayStop(); } catch (e) {}
+      }
+    },
+
+    /* Natural break between gameplay sessions. Resolves when the player should
+       be back in gameplay (immediately when no ad is shown). */
+    commercialBreak: function () {
+      var self = this;
+      this.gameplayStop();
+      SL.Sound.mutedBeforeAd = SL.Sound.muted;
+      if (self.name === 'poki' && window.PokiSDK && window.PokiSDK.commercialBreak) {
+        return window.PokiSDK.commercialBreak(function () {
+          try { SL.Sound.setMuted(true); } catch (e) {}
+        }).then(function () {
+          try { SL.Sound.setMuted(SL.Sound.mutedBeforeAd); } catch (e) {}
+        }).catch(function () {
+          try { SL.Sound.setMuted(SL.Sound.mutedBeforeAd); } catch (e) {}
+        });
+      }
+      if (self.name === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK) {
+        try {
+          return window.CrazyGames.SDK.ad.requestAd('midgame').catch(function () {});
+        } catch (e) { return Promise.resolve(); }
+      }
+      return Promise.resolve();
+    },
+
+    /* Optional: never required to progress. Resolves true only if an ad played. */
+    rewardedBreak: function () {
+      var self = this;
+      this.gameplayStop();
+      if (self.name === 'poki' && window.PokiSDK && window.PokiSDK.rewardedBreak) {
+        return window.PokiSDK.rewardedBreak(function () {
+          try { SL.Sound.setMuted(true); } catch (e) {}
+        }).then(function (ok) {
+          try { SL.Sound.setMuted(SL.Sound.mutedBeforeAd); } catch (e) {}
+          return !!ok;
+        }).catch(function () {
+          try { SL.Sound.setMuted(SL.Sound.mutedBeforeAd); } catch (e) {}
+          return false;
+        });
+      }
+      if (self.name === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK) {
+        try {
+          return window.CrazyGames.SDK.ad.requestAd('rewarded').then(function () { return true; }).catch(function () { return false; });
+        } catch (e) { return Promise.resolve(false); }
+      }
+      return Promise.resolve(false);
+    }
+  });
+
+  /* Poki asks games to stop the page from scrolling on space/arrows. */
+  window.addEventListener('keydown', function (ev) {
+    if (['ArrowDown', 'ArrowUp', ' ', 'ArrowLeft', 'ArrowRight'].indexOf(ev.key) >= 0) ev.preventDefault();
+  }, { passive: false });
+  window.addEventListener('wheel', function (ev) { ev.preventDefault(); }, { passive: false });
+})();
+
+/* ===== game.js ===== */
+/* Shelf Life - gameplay: belt, shelves, sorting, combos, upgrades. */
+(function () {
+  var SL = window.SL;
+  var W = SL.W, H = 1280, COLS = 2;
+
+  /* ---------------- profile ---------------- */
+  var DEFAULT = { coins: 0, up: { oil: 0, hearts: 0, staff: 0, charm: 0, space: 0 }, maxLevel: 1, stars: {}, daily: '', muted: false };
+  var Profile = (SL.Profile = {
+    data: null,
+    load: function () {
+      var d = SL.store.read();
+      var base = JSON.parse(JSON.stringify(DEFAULT));
+      if (d) {
+        base.coins = d.coins || 0;
+        base.maxLevel = d.maxLevel || 1;
+        base.stars = d.stars || {};
+        base.daily = d.daily || '';
+        base.muted = !!d.muted;
+        if (d.up) for (var k in base.up) base.up[k] = d.up[k] || 0;
+      }
+      this.data = base;
+      SL.Sound.setMuted(base.muted);
+      return base;
+    },
+    save: function () { SL.store.write(this.data); },
+    hearts: function () { return 3 + this.data.up.hearts; },
+    speedMul: function () { return Math.pow(0.93, this.data.up.oil); },
+    comboWindow: function () { return 2.6 + 0.45 * this.data.up.charm; },
+    staffEvery: function () { return this.data.up.staff ? 16 - 3.8 * this.data.up.staff : 0; },
+    needBonus: function () { return this.data.up.space; },
+    stars: function (n) { return this.data.stars[n] || 0; },
+    totalStars: function () { var t = 0; for (var k in this.data.stars) t += this.data.stars[k]; return t; }
+  });
+
+  /* ---------------- layout ---------------- */
+  var RACK_AREA = { x: 16, y: 196, w: 688, h: 660 };
+  var BELT_Y = 972;
+  var BIN = { x: 540, y: 1042, w: 158, h: 164 };
+
+  function layout() {
+    W = SL.W; H = 1280;
+    COLS = SL.clamp(Math.round(W / 340), 2, 4);
+    var beltH = 120, beltBottom = 1112;
+    BELT_Y = beltBottom - beltH / 2;
+    RACK_AREA = { x: 16, y: 200, w: W - 32, h: beltBottom - beltH - 22 - 200 };
+    BIN = { x: W - 160, y: beltBottom + 16, w: 140, h: 132 };
+  }
+
+  function rackRects(count) {
+    var cols = count <= 1 ? 1 : Math.min(COLS, count);
+    var rows = Math.ceil(count / cols);
+    var gx = 16, gy = 14;
+    var w = Math.min(460, (RACK_AREA.w - gx * (cols - 1)) / cols);
+    var h = Math.min(252, (RACK_AREA.h - gy * (rows - 1)) / rows);
+    var totalW = cols * w + (cols - 1) * gx;
+    var x0 = RACK_AREA.x + (RACK_AREA.w - totalW) / 2;
+    var totalH = rows * h + (rows - 1) * gy;
+    var y0 = RACK_AREA.y + Math.max(0, (RACK_AREA.h - totalH) / 2);
+    var out = [];
+    for (var i = 0; i < count; i++) {
+      var col = i % cols, row = Math.floor(i / cols);
+      var inRow = Math.min(cols, count - row * cols);
+      var rowW = inRow * w + (inRow - 1) * gx;
+      var startX = RACK_AREA.x + (RACK_AREA.w - rowW) / 2;
+      out.push({ x: startX + col * (w + gx), y: y0 + row * (h + gy), w: w, h: h });
+    }
+    return out;
+  }
+
+  /* ---------------- state ---------------- */
+  var G = (SL.Game = {
+    L: null, theme: null, racks: [], items: [], queue: [], frozenIdx: {},
+    hearts: 3, coins: 0, score: 0, combo: 0, comboT: 0, mult: 1,
+    drag: null, selected: null, particles: [], floats: [], shake: 0,
+    time: 0, staffT: 0, idle: 0, hint: 0, running: false, ended: false,
+    levelNum: 1, onWin: null, onLose: null, tick: 0,
+    stars: 0, heartsLost: 0, placedCount: 0, nextItemId: 1,
+    spawnCursor: 0, coinBonus: 0, beltOffset: 0,
+
+    startLevel: function (n) {
+      layout();
+      this.levelNum = n;
+      this.L = SL.rebuildLevel(n);
+      this.theme = SL.THEMES[this.L.theme];
+      this.hearts = Profile.hearts();
+      this.score = 0; this.combo = 0; this.comboT = 0; this.mult = 1;
+      this.items = []; this.particles = []; this.floats = [];
+      this.drag = null; this.selected = null; this.shake = 0;
+      this.time = 0; this.staffT = 0; this.idle = 0; this.hint = 0;
+      this.ended = false; this.running = true;
+      this.heartsLost = 0; this.placedCount = 0; this.coinBonus = 0;
+      this.queue = this.L.queue.slice();
+      this.frozenIdx = {};
+      var self = this;
+      Object.keys(this.L.frozenIdx).forEach(function (k) { self.frozenIdx[k] = true; });
+      var rects = rackRects(this.L.racks.length);
+      this.racks = this.L.racks.map(function (rk, i) {
+        var need = Math.max(2, rk.need - Profile.needBonus());
+        return { item: rk.item, need: need, filled: 0, done: false, pop: 0, shake: 0, glow: 0,
+                 x: rects[i].x, y: rects[i].y, w: rects[i].w, h: rects[i].h };
+      });
+      this.spawnCursor = 0;
+    },
+
+    spawn: function () {
+      if (this.spawnCursor >= this.queue.length) return;
+      var key = this.queue[this.spawnCursor];
+      this.items.push({
+        id: this.nextItemId++, key: key, x: W + 70, y: BELT_Y,
+        frozen: !!this.frozenIdx[this.spawnCursor], rot: SL.rand(-0.1, 0.1),
+        wob: SL.rand(0, 6.28), fly: null
+      });
+      this.spawnCursor++;
+    },
+
+    slotPos: function (rack, i) {
+      var pad = 20;
+      var sw = (rack.w - pad * 2) / rack.need;
+      return rack.x + pad + sw * i + sw / 2;
+    },
+
+    placeItem: function (item, rack) {
+      if (rack.done) return false;
+      rack.filled++;
+      this.placedCount++;
+      this.combo++;
+      this.comboT = Profile.comboWindow();
+      this.mult = Math.min(5, 1 + Math.floor(this.combo / 3));
+      var gain = 10 * this.mult;
+      this.score += gain;
+      var coins = 1;
+      var slotX = this.slotPos(rack, rack.filled - 1);
+      this.float(slotX, rack.y + 46, '+' + gain, '#ffe27a', 28);
+      this.burst(slotX, rack.y + rack.h * 0.55, this.theme.accent, 8);
+      SL.Sound.place();
+      this.idle = 0;
+      if (rack.filled >= rack.need) {
+        rack.done = true;
+        rack.pop = 0.001;
+        var bonus = (4 + rack.need) * this.mult;
+        coins += bonus;
+        this.score += 50 * this.mult;
+        this.float(rack.x + rack.w / 2, rack.y + rack.h * 0.38, '+' + bonus, '#9ff2c0', 32);
+        this.burst(rack.x + rack.w / 2, rack.y + rack.h * 0.5, '#ffe27a', 24);
+        SL.Sound.complete(Math.min(3, this.combo - 1));
+        this.shake = Math.max(this.shake, 4);
+      }
+      this.coins += coins;
+      Profile.data.coins += coins;
+      Profile.save();
+      this.checkWin();
+      return true;
+    },
+
+    discard: function (item) {
+      SL.Sound.bin();
+      this.burst(item.x, item.y, '#8b96a5', 10);
+      this.combo = 0; this.mult = 1; this.comboT = 0;
+    },
+
+    burst: function (x, y, color, n) {
+      for (var i = 0; i < n; i++) {
+        var a = SL.rand(0, Math.PI * 2), sp = SL.rand(60, 320);
+        this.particles.push({ x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 90,
+          life: SL.rand(0.45, 0.95), max: 0.95, color: color, size: SL.rand(3, 9), rot: SL.rand(0, 6.28) });
+      }
+    },
+    float: function (x, y, text, color, size) {
+      this.floats.push({ x: x, y: y, text: text, color: color, size: size || 30, life: 1.0 });
+    }
+  });
+
+  /* ---------------- update ---------------- */
+  G.update = function (dt) {
+    if (!this.running) return;
+    dt = Math.min(dt, 0.05);
+    this.time += dt;
+    this.tick++;
+
+    if (this.comboT > 0) {
+      this.comboT -= dt;
+      if (this.comboT <= 0) { this.combo = 0; this.mult = 1; }
+    }
+
+    var speed = this.L.speed * Profile.speedMul();
+    this.beltOffset = (this.beltOffset + speed * dt) % 64;
+    var last = this.items.length ? this.items[this.items.length - 1] : null;
+    if (!last || (W + 70 - last.x) > this.L.spacing) this.spawn();
+
+    var keep = [], landed = [];
+    for (var i = 0; i < this.items.length; i++) {
+      var it = this.items[i];
+      if (it.fly) {
+        it.fly.t += dt / 0.3;
+        var t = SL.clamp(it.fly.t, 0, 1);
+        var e = SL.easeOutCubic(t);
+        it.x = SL.lerp(it.fly.x0, it.fly.x1, e);
+        it.y = SL.lerp(it.fly.y0, it.fly.y1, e) - Math.sin(e * Math.PI) * 44;
+        if (t >= 1) { landed.push(it); continue; }
+        keep.push(it);
+        continue;
+      }
+      if (this.drag && this.drag.item === it) { keep.push(it); continue; }
+      it.x -= speed * dt;
+      it.wob += dt * 3;
+      if (it.x < -80) {
+        this.hearts--;
+        this.heartsLost++;
+        this.combo = 0; this.mult = 1; this.comboT = 0;
+        this.shake = 9;
+        SL.Sound.wrong();
+        this.float(70, BELT_Y - 70, '-1', '#ff8a8a', 32);
+        continue;
+      }
+      keep.push(it);
+    }
+    this.items = keep;
+    for (var li = 0; li < landed.length; li++) {
+      this.placeItem(landed[li], landed[li].fly.rack);
+    }
+    if (this.hearts <= 0) { this.fail(); return; }
+
+    for (var r = 0; r < this.racks.length; r++) {
+      var rk = this.racks[r];
+      if (rk.pop > 0) rk.pop = Math.min(1, rk.pop + dt * 2.2);
+      if (rk.shake > 0) rk.shake = Math.max(0, rk.shake - dt * 3);
+      if (rk.glow > 0) rk.glow = Math.max(0, rk.glow - dt * 2);
+    }
+
+    var every = Profile.staffEvery();
+    if (every > 0 && !this.ended) {
+      this.staffT += dt;
+      if (this.staffT >= every) { this.staffT = 0; this.staffAct(); }
+    }
+
+    this.idle += dt;
+    this.hint = this.idle > 5.5 ? 1 : 0;
+
+    for (var p = this.particles.length - 1; p >= 0; p--) {
+      var pa = this.particles[p];
+      pa.life -= dt;
+      if (pa.life <= 0) { this.particles.splice(p, 1); continue; }
+      pa.vy += 900 * dt;
+      pa.x += pa.vx * dt; pa.y += pa.vy * dt;
+      pa.rot += dt * 6;
+    }
+    for (var f = this.floats.length - 1; f >= 0; f--) {
+      var fl = this.floats[f];
+      fl.life -= dt * 0.9;
+      fl.y -= 46 * dt;
+      if (fl.life <= 0) this.floats.splice(f, 1);
+    }
+    if (this.shake > 0) this.shake = Math.max(0, this.shake - dt * 26);
+    this.checkWin();
+  };
+
+  G.staffAct = function () {
+    for (var i = 0; i < this.items.length; i++) {
+      var it = this.items[i];
+      if (it.fly || (this.drag && this.drag.item === it)) continue;
+      for (var r = 0; r < this.racks.length; r++) {
+        var rk = this.racks[r];
+        if (rk.done || rk.item !== it.key) continue;
+        var slot = this.slotPos(rk, rk.filled);
+        it.fly = { t: 0, x0: it.x, y0: it.y, x1: slot, y1: rk.y + rk.h * 0.5, rack: rk };
+        this.float(it.x, it.y - 60, 'staff', '#cfe9ff', 20);
+        return;
+      }
+    }
+  };
+
+  G.checkWin = function () {
+    if (this.ended) return;
+    var allDone = this.racks.every(function (r) { return r.done; });
+    var queueEmpty = this.spawnCursor >= this.queue.length;
+    if (allDone && queueEmpty && this.items.length === 0) this.win();
+  };
+
+  G.win = function () {
+    this.ended = true; this.running = false;
+    var lost = this.heartsLost;
+    this.stars = lost === 0 ? 3 : lost === 1 ? 2 : 1;
+    var key = this.levelNum;
+    if (this.stars > Profile.stars(key)) Profile.data.stars[key] = this.stars;
+    if (this.levelNum + 1 > Profile.data.maxLevel && this.levelNum < 40) Profile.data.maxLevel = this.levelNum + 1;
+    var bonusCoins = 8 * this.stars;
+    Profile.data.coins += bonusCoins;
+    this.coinBonus = bonusCoins;
+    Profile.save();
+    SL.Sound.win();
+    for (var i = 0; i < 44; i++) this.burst(SL.rand(120, 600), SL.rand(280, 720), i % 2 ? '#ffe27a' : '#9ff2c0', 1);
+    if (this.onWin) this.onWin(this.stars, bonusCoins);
+  };
+
+  G.fail = function () {
+    this.ended = true; this.running = false;
+    this.drag = null; this.selected = null;
+    SL.Sound.lose();
+    if (this.onLose) this.onLose();
+  };
+
+  /* ---------------- input ---------------- */
+  G.itemAt = function (x, y) {
+    var best = null, bestD = 1e9;
+    for (var i = 0; i < this.items.length; i++) {
+      var it = this.items[i];
+      if (it.fly) continue;
+      var d = SL.dist(x, y, it.x, it.y);
+      if (d < 76 && d < bestD) { bestD = d; best = it; }
+    }
+    return best;
+  };
+  G.rackAt = function (x, y) {
+    for (var i = 0; i < this.racks.length; i++) {
+      var rk = this.racks[i];
+      if (rk.done) continue;
+      if (x > rk.x - 10 && x < rk.x + rk.w + 10 && y > rk.y - 10 && y < rk.y + rk.h + 10) return rk;
+    }
+    return null;
+  };
+  G.inBin = function (x, y) { return x > BIN.x && x < BIN.x + BIN.w && y > BIN.y && y < BIN.y + BIN.h; };
+
+  G.pointerDown = function (x, y) {
+    if (!this.running) return false;
+    var it = this.itemAt(x, y);
+    if (it) {
+      if (it.frozen) {
+        it.frozen = false;
+        SL.Sound.noise(0.12, 0.14, 0, 1200);
+        this.burst(it.x, it.y, '#bfe6f7', 14);
+        this.float(it.x, it.y - 64, 'Cracked', '#bfe6f7', 22);
+      }
+      this.drag = { item: it, ox: x - it.x, oy: y - it.y, sx: x, sy: y, moved: false };
+      this.selected = it;
+      SL.Sound.pickup();
+      this.idle = 0;
+      return true;
+    }
+    if (this.selected) {
+      var rk = this.rackAt(x, y);
+      if (rk) {
+        var sel = this.selected;
+        if (rk.item === sel.key) {
+          this.items = this.items.filter(function (v) { return v !== sel; });
+          this.selected = null; this.drag = null;
+          this.placeItem(sel, rk);
+        } else {
+          rk.shake = 1;
+          this.combo = 0; this.mult = 1; this.comboT = 0;
+          SL.Sound.wrong();
+          this.float(rk.x + rk.w / 2, rk.y + 30, 'Wrong shelf', '#ffb3b3', 22);
+          this.selected = null;
+        }
+        return true;
+      }
+      if (this.inBin(x, y)) {
+        var d = this.selected;
+        this.items = this.items.filter(function (v) { return v !== d; });
+        this.discard(d);
+        this.selected = null; this.drag = null;
+        return true;
+      }
+      this.selected = null;
+    }
+    return false;
+  };
+
+  G.pointerMove = function (x, y) {
+    if (!this.drag) return;
+    var d = this.drag;
+    if (!d.moved && SL.dist(x, y, d.sx, d.sy) > 10) d.moved = true;
+    d.item.x = SL.clamp(x - d.ox, 24, W - 24);
+    d.item.y = SL.clamp(y - d.oy, 110, H - 60);
+  };
+
+  G.pointerUp = function (x, y) {
+    if (!this.drag) return;
+    var d = this.drag, it = d.item;
+    this.drag = null;
+    if (!d.moved) return;
+    var rk = this.rackAt(x, y);
+    if (rk && rk.item === it.key) {
+      this.items = this.items.filter(function (v) { return v !== it; });
+      this.selected = null;
+      this.placeItem(it, rk);
+      return;
+    }
+    if (rk) {
+      rk.shake = 1;
+      this.combo = 0; this.mult = 1; this.comboT = 0;
+      SL.Sound.wrong();
+      this.float(rk.x + rk.w / 2, rk.y + 30, 'Wrong shelf', '#ffb3b3', 22);
+      this.returnToBelt(it);
+      return;
+    }
+    if (this.inBin(x, y)) {
+      this.items = this.items.filter(function (v) { return v !== it; });
+      this.discard(it);
+      this.selected = null;
+      return;
+    }
+    this.returnToBelt(it);
+  };
+
+  G.returnToBelt = function (it) {
+    it.y = BELT_Y;
+    it.x = SL.clamp(it.x, 40, W - 40);
+    if (this.selected === it) this.selected = null;
+  };
+
+  /* ---------------- drawing ---------------- */
+  G.draw = function (ctx) {
+    if (!this.L) return;
+    layout();
+    var sh = this.shake;
+    ctx.save();
+    if (sh > 0.2) ctx.translate(SL.rand(-sh, sh), SL.rand(-sh, sh));
+    this.drawBackground(ctx);
+    this.drawRacks(ctx);
+    this.drawBelt(ctx);
+    this.drawBin(ctx);
+    this.drawItems(ctx);
+    this.drawTopBar(ctx);
+    this.drawFloats(ctx);
+    this.drawParticles(ctx);
+    ctx.restore();
+  };
+
+  G.drawBackground = function (ctx) {
+    var th = this.theme;
+    var g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, th.wall);
+    g.addColorStop(0.6, th.wall2);
+    g.addColorStop(1, th.floor);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.save();
+    ctx.globalAlpha = 0.13;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 3;
+    for (var x = 0; x <= W; x += 72) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 800); ctx.stroke(); }
+    for (var y = 44; y <= 800; y += 72) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+    ctx.restore();
+
+    ctx.fillStyle = 'rgba(0,0,0,.12)';
+    ctx.fillRect(0, 806, W, H - 806);
+    ctx.save();
+    ctx.globalAlpha = 0.08;
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 4;
+    for (var fx = -240; fx < W + 240; fx += 120) {
+      ctx.beginPath(); ctx.moveTo(fx, 816); ctx.lineTo(fx + 90, H); ctx.stroke();
+    }
+    ctx.restore();
+  };
+
+  G.drawTopBar = function (ctx) {
+    SL.roundRect(ctx, 20, 22, 150, 62, 18);
+    ctx.fillStyle = 'rgba(16,24,40,.58)'; ctx.fill();
+    SL.shadowText(ctx, 'LEVEL ' + this.levelNum, 95, 54, 27, '#ffffff');
+
+    SL.roundRect(ctx, 184, 22, 148, 62, 18);
+    ctx.fillStyle = 'rgba(16,24,40,.58)'; ctx.fill();
+    ctx.beginPath(); ctx.arc(216, 53, 15, 0, 6.284);
+    ctx.fillStyle = '#ffd257'; ctx.fill();
+    ctx.strokeStyle = '#c99a1e'; ctx.lineWidth = 3; ctx.stroke();
+    SL.shadowText(ctx, String(Profile.data.coins), 244, 54, 26, '#ffffff', 'left');
+
+    var total = Profile.hearts();
+    for (var i = 0; i < total; i++) this.heart(ctx, W - 118 - (total - 1 - i) * 44, 52, 16, i < this.hearts);
+
+    SL.roundRect(ctx, W - 84, 22, 62, 62, 18);
+    ctx.fillStyle = 'rgba(16,24,40,.58)'; ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(W - 66, 38, 9, 30);
+    ctx.fillRect(W - 48, 38, 9, 30);
+
+    if (this.combo > 1) {
+      var p = SL.clamp(this.comboT / Profile.comboWindow(), 0, 1);
+      SL.roundRect(ctx, 20, 100, 310, 56, 16);
+      ctx.fillStyle = 'rgba(16,24,40,.5)'; ctx.fill();
+      SL.roundRect(ctx, 26, 140, 298 * p, 9, 4);
+      ctx.fillStyle = '#ffd257'; ctx.fill();
+      SL.shadowText(ctx, 'COMBO x' + this.mult, 42, 124, 26, '#ffe27a', 'left');
+      SL.shadowText(ctx, this.combo + ' in a row', 306, 124, 19, 'rgba(255,255,255,.85)', 'right');
+    }
+  };
+
+  G.heart = function (ctx, x, y, s, full) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.beginPath();
+    ctx.moveTo(0, s * 0.75);
+    ctx.bezierCurveTo(-s * 1.35, -s * 0.25, -s * 0.62, -s * 1.15, 0, -s * 0.42);
+    ctx.bezierCurveTo(s * 0.62, -s * 1.15, s * 1.35, -s * 0.25, 0, s * 0.75);
+    ctx.closePath();
+    ctx.fillStyle = full ? '#ff5d6c' : 'rgba(255,255,255,.20)';
+    ctx.fill();
+    ctx.strokeStyle = full ? '#b52b3a' : 'rgba(255,255,255,.35)';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  G.drawRacks = function (ctx) {
+    var th = this.theme;
+    for (var i = 0; i < this.racks.length; i++) {
+      var rk = this.racks[i];
+      var sx = rk.shake > 0 ? Math.sin(rk.shake * 34) * rk.shake * 8 : 0;
+      ctx.save();
+      ctx.translate(sx, 0);
+
+      if (rk.done) {
+        var k = SL.clamp(rk.pop, 0, 1);
+        ctx.globalAlpha = 1 - k * 0.9;
+        ctx.translate(rk.x + rk.w / 2, rk.y + rk.h / 2);
+        ctx.scale(1 + k * 0.18, 1 + k * 0.18);
+        ctx.translate(-(rk.x + rk.w / 2), -(rk.y + rk.h / 2));
+      }
+
+      /* panel */
+      ctx.save();
+      ctx.shadowColor = 'rgba(20,30,50,.18)';
+      ctx.shadowBlur = 18; ctx.shadowOffsetY = 6;
+      SL.roundRect(ctx, rk.x, rk.y, rk.w, rk.h, 20);
+      ctx.fillStyle = 'rgba(255,255,255,.82)'; ctx.fill();
+      ctx.restore();
+      SL.roundRect(ctx, rk.x, rk.y, rk.w, rk.h, 20);
+      ctx.strokeStyle = 'rgba(42,36,56,.18)'; ctx.lineWidth = 3; ctx.stroke();
+
+      /* header tag */
+      SL.roundRect(ctx, rk.x + 14, rk.y + 12, rk.w - 28, 34, 12);
+      ctx.fillStyle = th.panel; ctx.fill();
+      SL.shadowText(ctx, SL.ITEMS[rk.item].n.toUpperCase(), rk.x + rk.w / 2, rk.y + 30, 20, '#ffffff');
+
+      /* slots */
+      var pad = 20;
+      var sw = (rk.w - pad * 2) / rk.need;
+      var size = Math.min(118, sw * 0.84, rk.h * 0.56);
+      for (var s = 0; s < rk.need; s++) {
+        var cx = this.slotPos(rk, s);
+        var cy = rk.y + rk.h * 0.52;
+        SL.roundRect(ctx, cx - sw / 2 + 6, cy - size * 0.62, sw - 12, size * 1.2, 14);
+        ctx.fillStyle = 'rgba(42,36,56,.07)'; ctx.fill();
+        ctx.setLineDash([8, 7]);
+        ctx.strokeStyle = 'rgba(42,36,56,.22)'; ctx.lineWidth = 3; ctx.stroke();
+        ctx.setLineDash([]);
+        if (s < rk.filled) {
+          SL.drawItem(ctx, rk.item, cx, cy, size, 1);
+        } else {
+          SL.drawItem(ctx, rk.item, cx, cy, size, 0.26);
+        }
+      }
+
+      /* shelf board */
+      SL.roundRect(ctx, rk.x + 8, rk.y + rk.h - 26, rk.w - 16, 16, 6);
+      ctx.fillStyle = th.shelfDark; ctx.fill();
+      SL.roundRect(ctx, rk.x + 8, rk.y + rk.h - 30, rk.w - 16, 10, 5);
+      ctx.fillStyle = th.shelf; ctx.fill();
+
+      /* hint glow */
+      if (this.hint && this.racks[i] === this.hintRack()) {
+        SL.roundRect(ctx, rk.x - 4, rk.y - 4, rk.w + 8, rk.h + 8, 24);
+        ctx.strokeStyle = 'rgba(255,226,122,' + (0.45 + 0.35 * Math.sin(this.time * 6)) + ')';
+        ctx.lineWidth = 6; ctx.stroke();
+      }
+      ctx.restore();
+    }
+  };
+
+  G.hintRack = function () {
+    for (var i = 0; i < this.items.length; i++) {
+      var it = this.items[i];
+      if (it.fly) continue;
+      for (var r = 0; r < this.racks.length; r++) {
+        var rk = this.racks[r];
+        if (!rk.done && rk.item === it.key) return rk;
+      }
+      return null;
+    }
+    return null;
+  };
+
+  G.drawBelt = function (ctx) {
+    var top = BELT_Y - 58, hgt = 116;
+    SL.roundRect(ctx, -20, top, W + 40, hgt, 26);
+    ctx.fillStyle = '#2f3547'; ctx.fill();
+    SL.roundRect(ctx, -20, top + 8, W + 40, hgt - 16, 18);
+    ctx.fillStyle = '#3d455a'; ctx.fill();
+
+    ctx.save();
+    ctx.beginPath();
+    SL.roundRect(ctx, -20, top + 8, W + 40, hgt - 16, 18);
+    ctx.clip();
+    ctx.globalAlpha = 0.35;
+    ctx.strokeStyle = '#5b657e';
+    ctx.lineWidth = 7;
+    for (var x = -80 - this.beltOffset; x < W + 80; x += 64) {
+      ctx.beginPath();
+      ctx.moveTo(x, top + 18);
+      ctx.lineTo(x - 26, top + hgt - 18);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    /* rollers */
+    ctx.fillStyle = '#1d2233';
+    ctx.fillRect(-10, top + hgt - 14, W + 20, 12);
+    ctx.fillRect(-10, top, W + 20, 10);
+  };
+
+  G.drawBin = function (ctx) {
+    var b = BIN;
+    var near = this.drag && this.drag.moved && this.inBin(this.drag.item.x, this.drag.item.y);
+    SL.roundRect(ctx, b.x, b.y, b.w, b.h, 22);
+    ctx.fillStyle = near ? 'rgba(224,87,79,.85)' : 'rgba(26,32,48,.55)';
+    ctx.fill();
+    ctx.strokeStyle = near ? '#ffd0cb' : 'rgba(255,255,255,.25)';
+    ctx.lineWidth = 4; ctx.stroke();
+
+    /* bin icon */
+    ctx.save();
+    ctx.translate(b.x + b.w / 2, b.y + 58);
+    ctx.fillStyle = 'rgba(255,255,255,.85)';
+    SL.roundRect(ctx, -26, -22, 52, 10, 4); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-18, -8); ctx.lineTo(18, -8); ctx.lineTo(13, 30); ctx.lineTo(-13, 30);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = 'rgba(26,32,48,.5)';
+    ctx.fillRect(-7, -2, 4, 26);
+    ctx.fillRect(3, -2, 4, 26);
+    ctx.restore();
+    SL.shadowText(ctx, 'BIN', b.x + b.w / 2, b.y + 122, 22, '#ffffff');
+  };
+
+  G.drawItems = function (ctx) {
+    for (var i = 0; i < this.items.length; i++) {
+      var it = this.items[i];
+      var isDrag = this.drag && this.drag.item === it;
+      var size = isDrag ? 108 : 92;
+      SL.itemShadow(ctx, it.x, it.y + 6, size);
+      ctx.save();
+      if (!isDrag) ctx.translate(0, Math.sin(it.wob) * 2.5);
+      SL.drawItem(ctx, it.key, it.x, it.y, size, 1, it.rot);
+      ctx.restore();
+      if (it.frozen) {
+        SL.roundRect(ctx, it.x - 44, it.y - 44, 88, 88, 20);
+        ctx.fillStyle = 'rgba(191,230,247,.55)'; ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 3; ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(it.x - 30, it.y - 10); ctx.lineTo(it.x - 6, it.y - 2);
+        ctx.lineTo(it.x - 18, it.y + 18); ctx.lineTo(it.x + 6, it.y + 26);
+        ctx.stroke();
+      }
+      if (this.selected === it && !isDrag) {
+        ctx.beginPath();
+        ctx.arc(it.x, it.y, 54, 0, 6.284);
+        ctx.strokeStyle = 'rgba(255,226,122,' + (0.6 + 0.3 * Math.sin(this.time * 8)) + ')';
+        ctx.lineWidth = 5; ctx.stroke();
+      }
+    }
+  };
+
+  G.drawFloats = function (ctx) {
+    for (var i = 0; i < this.floats.length; i++) {
+      var f = this.floats[i];
+      ctx.save();
+      ctx.globalAlpha = SL.clamp(f.life, 0, 1);
+      SL.shadowText(ctx, f.text, f.x, f.y, f.size, f.color);
+      ctx.restore();
+    }
+  };
+
+  G.drawParticles = function (ctx) {
+    for (var i = 0; i < this.particles.length; i++) {
+      var p = this.particles[i];
+      ctx.save();
+      ctx.globalAlpha = SL.clamp(p.life / p.max, 0, 1);
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.7);
+      ctx.restore();
+    }
+  };
+})();
+
+/* ===== ui.js ===== */
+/* Shelf Life - screens, buttons, overlays. */
+(function () {
+  var SL = window.SL, W = 720, H = 1280;
+  var UI = (SL.UI = {
+    screen: 'boot', buttons: [], t: 0, fade: 0, toast: null, toastT: 0,
+    levelIntro: 0, loading: 0, loadingTarget: 0, pressed: null
+  });
+
+  function btn(id, x, y, w, h, label, kind, cb, extra) {
+    return { id: id, x: x, y: y, w: w, h: h, label: label, kind: kind || 'primary', cb: cb, extra: extra || {}, press: 0 };
+  }
+
+  UI.setScreen = function (name) {
+    W = SL.W; H = 1280;
+    this.screen = name;
+    this.t = 0;
+    this.fade = 1;
+    this.buttons = [];
+    this.build();
+  };
+
+  UI.build = function () {
+    var s = this.screen, P = SL.Profile.data;
+    var b = [];
+    var W = SL.W;
+    if (s === 'menu') {
+      b.push(btn('play', W / 2 - 210, 636, 420, 116, P.maxLevel > 1 ? 'CONTINUE' : 'PLAY', 'primary', function () { UI.startLevel(P.maxLevel); }));
+      b.push(btn('levels', W / 2 - 210, 772, 200, 88, 'LEVELS', 'ghost', function () { UI.setScreen('levels'); }));
+      b.push(btn('shop', W / 2 + 10, 772, 200, 88, 'SHOP', 'ghost', function () { UI.setScreen('shop'); }));
+      b.push(btn('sound', W - 130, 24, 106, 62, P.muted ? 'OFF' : 'ON', 'icon', function () {
+        P.muted = !P.muted; SL.Sound.setMuted(P.muted); SL.Profile.save(); UI.build(); SL.Sound.click();
+      }));
+      if (UI.canClaimDaily()) {
+        b.push(btn('daily', W / 2 - 160, 900, 320, 84, 'DAILY BONUS', 'reward', function () { UI.claimDaily(); }));
+      }
+    } else if (s === 'levels') {
+      b.push(btn('back', 24, 24, 96, 62, '<', 'icon', function () { UI.setScreen('menu'); }));
+      for (var i = 1; i <= 40; i++) {
+        (function (n) {
+          var cw2 = UI.cellW(), gap = UI.cellGap();
+          var col = (n - 1) % 5, row = Math.floor((n - 1) / 5);
+          b.push(btn('lv' + n, (W - (cw2 * 5 + gap * 4)) / 2 + col * (cw2 + gap), 296 + row * (cw2 * 0.82 + 14), cw2, cw2 * 0.82, String(n), 'level', function () {
+            if (n <= SL.Profile.data.maxLevel) UI.startLevel(n); else { SL.Sound.wrong(); UI.say('Locked'); }
+          }, { n: n }));
+        })(i);
+      }
+    } else if (s === 'shop') {
+      b.push(btn('back', 24, 24, 96, 62, '<', 'icon', function () { UI.setScreen('menu'); }));
+      var ups = SL.UPGRADES;
+      for (var u = 0; u < ups.length; u++) {
+        (function (up, idx) {
+          var y = 260 + idx * 158;
+          var cw = Math.min(660, W - 40);
+          b.push(btn('up' + up.key, (W - cw) / 2, y, cw, 138, '', 'upgrade', function () { UI.buy(up); }, { up: up }));
+        })(ups[u], u);
+      }
+    } else if (s === 'pause') {
+      b.push(btn('resume', W / 2 - 200, 500, 400, 104, 'RESUME', 'primary', function () { UI.resume(); }));
+      b.push(btn('restart', W / 2 - 200, 626, 400, 96, 'RESTART', 'ghost', function () { UI.startLevel(SL.Game.levelNum); }));
+      b.push(btn('quit', W / 2 - 200, 744, 400, 96, 'MENU', 'ghost', function () { UI.toMenu(); }));
+    } else if (s === 'win') {
+      b.push(btn('next', W / 2 - 200, 800, 400, 108, SL.Game.levelNum < 40 ? 'NEXT LEVEL' : 'MENU', 'primary', function () {
+        if (SL.Game.levelNum < 40) UI.startLevel(SL.Game.levelNum + 1); else UI.toMenu();
+      }));
+      b.push(btn('replay', W / 2 - 210, 924, 190, 92, 'REPLAY', 'ghost', function () { UI.startLevel(SL.Game.levelNum); }));
+      b.push(btn('menu', W / 2 + 20, 924, 190, 92, 'MENU', 'ghost', function () { UI.toMenu(); }));
+    } else if (s === 'lose') {
+      b.push(btn('retry', W / 2 - 200, 720, 400, 108, 'TRY AGAIN', 'primary', function () { UI.startLevel(SL.Game.levelNum); }));
+      b.push(btn('menu2', W / 2 - 200, 848, 400, 92, 'MENU', 'ghost', function () { UI.toMenu(); }));
+    }
+    this.buttons = b;
+  };
+
+  UI.cellW = function () { return Math.min(118, (SL.W - 40 - 4 * 14) / 5); };
+  UI.cellGap = function () { return 14; };
+
+  UI.say = function (text) { this.toast = text; this.toastT = 1.6; };
+
+  /* ---------------- flow ---------------- */
+  UI.startLevel = function (n) {
+    var self = this;
+    SL.Game.onWin = function () { self.afterPlay(); self.setScreen('win'); };
+    SL.Game.onLose = function () { self.afterPlay(); self.setScreen('lose'); };
+    /* a commercial break belongs here: player has shown intent to play */
+    SL.Portal.commercialBreak().then(function () {
+      SL.Game.startLevel(n);
+      SL.Portal.gameplayStart();
+      self.setScreen('play');
+      self.levelIntro = 1.1;
+    });
+  };
+
+  UI.afterPlay = function () { SL.Portal.gameplayStop(); };
+
+  UI.toMenu = function () {
+    SL.Portal.gameplayStop();
+    SL.Game.running = false;
+    this.setScreen('menu');
+  };
+
+  UI.resume = function () {
+    this.setScreen('play');
+    SL.Game.running = true;
+    SL.Portal.gameplayStart();
+  };
+
+  UI.pause = function () {
+    if (this.screen !== 'play') return;
+    SL.Game.running = false;
+    SL.Portal.gameplayStop();
+    this.setScreen('pause');
+  };
+
+  /* ---------------- daily ---------------- */
+  UI.todayKey = function () {
+    var d = new Date();
+    return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+  };
+  UI.canClaimDaily = function () { return SL.Profile.data.daily !== this.todayKey(); };
+  UI.claimDaily = function () {
+    SL.Profile.data.daily = this.todayKey();
+    SL.Profile.data.coins += 60;
+    SL.Profile.save();
+    SL.Sound.upgrade();
+    this.say('+60 coins');
+    this.build();
+  };
+
+  /* ---------------- shop ---------------- */
+  SL.UPGRADES = [
+    { key: 'oil', name: 'Belt Oil', desc: 'Slower belt on every level', max: 3, cost: [70, 140, 240], icon: 'oil' },
+    { key: 'hearts', name: 'Extra Heart', desc: 'One more mistake allowed', max: 2, cost: [90, 190], icon: 'heart' },
+    { key: 'space', name: 'Extra Shelves', desc: 'Every shelf fills one item sooner', max: 1, cost: [220], icon: 'shelf' },
+    { key: 'staff', name: 'Shop Hand', desc: 'Staff shelves an item for you', max: 3, cost: [110, 200, 320], icon: 'staff' },
+    { key: 'charm', name: 'Combo Charm', desc: 'Combo window lasts longer', max: 3, cost: [60, 130, 210], icon: 'charm' }
+  ];
+
+  UI.buy = function (up) {
+    var P = SL.Profile.data;
+    var lvl = P.up[up.key];
+    if (lvl >= up.max) { this.say('Maxed'); return; }
+    var cost = up.cost[lvl];
+    if (P.coins < cost) { SL.Sound.wrong(); this.say('Need ' + (cost - P.coins) + ' more'); return; }
+    P.coins -= cost;
+    P.up[up.key] = lvl + 1;
+    SL.Profile.save();
+    SL.Sound.upgrade();
+    this.say(up.name + ' upgraded');
+    this.build();
+  };
+
+  /* ---------------- drawing helpers ---------------- */
+  function panel(ctx, x, y, w, h, alpha) {
+    SL.roundRect(ctx, x, y, w, h, 28);
+    ctx.fillStyle = 'rgba(18,24,38,' + (alpha == null ? 0.92 : alpha) + ')';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.10)';
+    ctx.lineWidth = 3; ctx.stroke();
+  }
+  UI.panel = panel;
+
+  function star(ctx, x, y, r, filled) {
+    ctx.beginPath();
+    for (var i = 0; i < 10; i++) {
+      var ang = -Math.PI / 2 + i * Math.PI / 5;
+      var rad = i % 2 === 0 ? r : r * 0.45;
+      var px = x + Math.cos(ang) * rad, py = y + Math.sin(ang) * rad;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = filled ? '#ffd257' : 'rgba(255,255,255,.18)';
+    ctx.fill();
+    ctx.strokeStyle = filled ? '#c99a1e' : 'rgba(255,255,255,.25)';
+    ctx.lineWidth = 3; ctx.stroke();
+  }
+  UI.star = star;
+
+  UI.drawButton = function (ctx, b) {
+    var press = b.press > 0 ? b.press : 0;
+    var dy = press * 4;
+    var colors = {
+      primary: ['#ffcf4d', '#f0a72c', '#3a2a08'],
+      ghost: ['rgba(255,255,255,.14)', 'rgba(255,255,255,.06)', '#ffffff'],
+      icon: ['rgba(255,255,255,.14)', 'rgba(255,255,255,.06)', '#ffffff'],
+      reward: ['#7de2a8', '#3fae76', '#0d3a24'],
+      level: ['rgba(255,255,255,.16)', 'rgba(255,255,255,.07)', '#ffffff'],
+      upgrade: ['rgba(255,255,255,.10)', 'rgba(255,255,255,.04)', '#ffffff']
+    };
+    var col = colors[b.kind] || colors.ghost;
+    SL.roundRect(ctx, b.x, b.y + dy, b.w, b.h, b.kind === 'level' ? 18 : 26);
+    var g = ctx.createLinearGradient(0, b.y + dy, 0, b.y + b.h + dy);
+    g.addColorStop(0, col[0]); g.addColorStop(1, col[1]);
+    ctx.fillStyle = g; ctx.fill();
+    ctx.strokeStyle = b.kind === 'primary' ? 'rgba(0,0,0,.18)' : 'rgba(255,255,255,.16)';
+    ctx.lineWidth = 3; ctx.stroke();
+
+    if (b.kind === 'upgrade') { this.drawUpgrade(ctx, b); return; }
+    if (b.kind === 'level') { this.drawLevelButton(ctx, b); return; }
+    SL.shadowText(ctx, b.label, b.x + b.w / 2, b.y + b.h / 2 + dy + 2, b.kind === 'primary' ? 38 : 28, col[2]);
+  };
+
+  UI.drawLevelButton = function (ctx, b) {
+    var n = b.extra.n, stars = SL.Profile.stars(n);
+    var unlocked = n <= SL.Profile.data.maxLevel;
+    ctx.save();
+    if (!unlocked) { ctx.globalAlpha = 0.45; }
+    SL.shadowText(ctx, String(n), b.x + b.w / 2, b.y + b.h * 0.34, Math.round(b.h * 0.34), '#ffffff');
+    var sr = Math.max(7, b.h * 0.10), sp = sr * 2.4;
+    for (var s = 0; s < 3; s++) star(ctx, b.x + b.w / 2 - sp + s * sp, b.y + b.h * 0.74, sr, s < stars);
+    ctx.restore();
+  };
+
+  UI.drawUpgrade = function (ctx, b) {
+    var up = b.extra.up, P = SL.Profile.data;
+    var lvl = P.up[up.key], maxed = lvl >= up.max;
+    var cost = maxed ? 0 : up.cost[lvl];
+    ctx.save();
+    SL.shadowText(ctx, up.name, b.x + 104, b.y + 40, 27, '#ffffff', 'left');
+    ctx.globalAlpha = 0.8;
+    SL.shadowText(ctx, up.desc, b.x + 104, b.y + 76, 19, '#c9d4e6', 'left');
+    ctx.globalAlpha = 1;
+    for (var i = 0; i < up.max; i++) {
+      SL.roundRect(ctx, b.x + 104 + i * 34, b.y + 104, 26, 12, 6);
+      ctx.fillStyle = i < lvl ? '#7de2a8' : 'rgba(255,255,255,.18)';
+      ctx.fill();
+    }
+    /* icon tile */
+    SL.roundRect(ctx, b.x + 24, b.y + 26, 64, 86, 18);
+    ctx.fillStyle = 'rgba(255,255,255,.10)'; ctx.fill();
+    this.icon(ctx, up.icon, b.x + 56, b.y + 62);
+    /* cost */
+    if (maxed) {
+      SL.shadowText(ctx, 'MAX', b.x + b.w - 60, b.y + 70, 24, '#7de2a8');
+    } else {
+      ctx.beginPath(); ctx.arc(b.x + b.w - 96, b.y + 70, 14, 0, 6.284);
+      ctx.fillStyle = P.coins >= cost ? '#ffd257' : '#6a7286'; ctx.fill();
+      ctx.strokeStyle = '#c99a1e'; ctx.lineWidth = 2.5; ctx.stroke();
+      SL.shadowText(ctx, String(cost), b.x + b.w - 74, b.y + 71, 26, P.coins >= cost ? '#ffffff' : '#9aa4b8', 'left');
+    }
+    ctx.restore();
+  };
+
+  UI.icon = function (ctx, kind, x, y) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.strokeStyle = '#ffffff'; ctx.fillStyle = '#ffffff'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+    if (kind === 'heart') {
+      ctx.beginPath();
+      ctx.moveTo(0, 18);
+      ctx.bezierCurveTo(-28, -6, -12, -24, 0, -8);
+      ctx.bezierCurveTo(12, -24, 28, -6, 0, 18);
+      ctx.fillStyle = '#ff5d6c'; ctx.fill();
+    } else if (kind === 'oil') {
+      ctx.beginPath(); ctx.moveTo(-10, -20); ctx.lineTo(10, -20); ctx.lineTo(16, 22); ctx.lineTo(-16, 22); ctx.closePath();
+      ctx.fillStyle = '#7de2a8'; ctx.fill();
+      ctx.beginPath(); ctx.moveTo(-6, -20); ctx.lineTo(-6, -28); ctx.lineTo(6, -28); ctx.lineTo(6, -20); ctx.stroke();
+    } else if (kind === 'shelf') {
+      ctx.fillRect(-22, -6, 44, 6);
+      ctx.fillRect(-22, 12, 44, 6);
+      ctx.fillRect(-20, -20, 5, 34); ctx.fillRect(15, -20, 5, 34);
+    } else if (kind === 'staff') {
+      ctx.beginPath(); ctx.arc(0, -12, 11, 0, 6.284); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(-18, 24); ctx.quadraticCurveTo(0, -4, 18, 24); ctx.closePath(); ctx.fill();
+    } else if (kind === 'charm') {
+      ctx.beginPath();
+      for (var i = 0; i < 10; i++) {
+        var a = -Math.PI / 2 + i * Math.PI / 5, r = i % 2 === 0 ? 22 : 10;
+        var px = Math.cos(a) * r, py = Math.sin(a) * r;
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.closePath(); ctx.fillStyle = '#ffd257'; ctx.fill();
+    }
+    ctx.restore();
+  };
+
+  /* ---------------- screens ---------------- */
+  UI.draw = function (ctx, dt) {
+    W = SL.W; H = 1280;
+    this.t += dt;
+    if (this.toastT > 0) this.toastT -= dt;
+    var s = this.screen;
+
+    if (s === 'play') {
+      SL.Game.draw(ctx);
+      if (this.levelIntro > 0) {
+        this.levelIntro -= dt;
+        var a = SL.clamp(this.levelIntro, 0, 1);
+        ctx.save();
+        ctx.globalAlpha = a;
+        SL.shadowText(ctx, 'LEVEL ' + SL.Game.levelNum, W / 2, H / 2 - 30, 64, '#ffffff');
+        SL.shadowText(ctx, SL.Game.L.name, W / 2, H / 2 + 40, 30, '#ffe27a');
+        ctx.restore();
+      }
+      this.drawFirstHint(ctx);
+      this.drawToast(ctx);
+      return;
+    }
+
+    this.drawMenuBackground(ctx);
+    if (s === 'menu') this.drawMenu(ctx);
+    else if (s === 'levels') this.drawLevels(ctx);
+    else if (s === 'shop') this.drawShop(ctx);
+    else if (s === 'win') { SL.Game.draw(ctx); ctx.fillStyle = 'rgba(8,12,22,.62)'; ctx.fillRect(0, 0, W, H); this.drawWin(ctx); }
+    else if (s === 'lose') { SL.Game.draw(ctx); ctx.fillStyle = 'rgba(8,12,22,.66)'; ctx.fillRect(0, 0, W, H); this.drawLose(ctx); }
+    else if (s === 'pause') { SL.Game.draw(ctx); ctx.fillStyle = 'rgba(8,12,22,.66)'; ctx.fillRect(0, 0, W, H); this.drawPause(ctx); }
+
+    for (var i = 0; i < this.buttons.length; i++) this.drawButton(ctx, this.buttons[i]);
+    this.drawToast(ctx);
+
+    if (this.fade > 0) {
+      this.fade = Math.max(0, this.fade - dt * 4);
+      ctx.fillStyle = 'rgba(8,12,22,' + this.fade * 0.9 + ')';
+      ctx.fillRect(0, 0, W, H);
+    }
+  };
+
+  UI.drawMenuBackground = function (ctx) {
+    var g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#18324a'); g.addColorStop(0.55, '#1d4a3c'); g.addColorStop(1, '#0d1a24');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    ctx.save();
+    ctx.globalAlpha = 0.10;
+    for (var i = 0; i < 6; i++) {
+      var y = 120 + i * 190;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, y, W, 6);
+    }
+    ctx.restore();
+    /* floating items */
+    var keys = ['apple', 'milk', 'bread', 'pills', 'hammer', 'donut', 'pencil', 'cheese'];
+    for (var k = 0; k < 8; k++) {
+      var x = 70 + ((k * 97 + 30) % (W - 140));
+      var y = 130 + ((k * 213) % 980);
+      SL.drawItem(ctx, keys[k], x, y, 96, 0.13, Math.sin(this.t * 0.6 + k) * 0.12);
+    }
+  };
+
+  UI.drawMenu = function (ctx) {
+    var P = SL.Profile.data;
+    SL.shadowText(ctx, 'SHELF', W / 2, 240, 96, '#ffffff');
+    SL.shadowText(ctx, 'LIFE', W / 2, 340, 96, '#ffd257');
+    SL.shadowText(ctx, 'Sort the belt. Fill the shelves.', W / 2, 430, 26, 'rgba(255,255,255,.85)');
+    for (var i = 0; i < 3; i++) star(ctx, W / 2 - 60 + i * 60, 500, 20, i < Math.round((P.maxLevel - 1) / 14));
+    SL.shadowText(ctx, 'Level ' + P.maxLevel + ' of 40', W / 2, 566, 24, 'rgba(255,255,255,.75)');
+    if (this.canClaimDaily()) {
+      ctx.save();
+      ctx.globalAlpha = 0.35 + 0.25 * Math.sin(this.t * 4);
+      SL.roundRect(ctx, W / 2 - 164, 896, 328, 92, 26);
+      ctx.strokeStyle = '#7de2a8'; ctx.lineWidth = 5; ctx.stroke();
+      ctx.restore();
+    }
+  };
+
+  UI.drawLevels = function (ctx) {
+    SL.shadowText(ctx, 'LEVELS', W / 2, 130, 52, '#ffffff');
+    SL.shadowText(ctx, SL.Profile.totalStars() + ' / 120 stars', W / 2, 190, 24, 'rgba(255,255,255,.8)');
+  };
+
+  UI.drawShop = function (ctx) {
+    SL.shadowText(ctx, 'SHOP', W / 2, 130, 52, '#ffffff');
+    SL.shadowText(ctx, 'Spend coins on the shop floor', W / 2, 186, 22, 'rgba(255,255,255,.75)');
+    var P = SL.Profile.data;
+    ctx.beginPath(); ctx.arc(W - 120, 130, 18, 0, 6.284);
+    ctx.fillStyle = '#ffd257'; ctx.fill(); ctx.strokeStyle = '#c99a1e'; ctx.lineWidth = 3; ctx.stroke();
+    SL.shadowText(ctx, String(P.coins), W - 94, 131, 30, '#ffffff', 'left');
+  };
+
+  UI.drawWin = function (ctx) {
+    var G = SL.Game, pw = Math.min(600, W - 40);
+    panel(ctx, (W - pw) / 2, 300, pw, 560, 0.95);
+    SL.shadowText(ctx, 'SHELF COMPLETE', W / 2, 380, 42, '#ffffff');
+    for (var i = 0; i < 3; i++) star(ctx, W / 2 - 96 + i * 96, 490, 40, i < G.stars);
+    SL.shadowText(ctx, '+' + G.coinBonus + ' coins', W / 2, 600, 34, '#ffd257');
+    SL.shadowText(ctx, 'Score ' + G.score, W / 2, 660, 26, 'rgba(255,255,255,.8)');
+    SL.shadowText(ctx, 'Level ' + G.levelNum + ' done', W / 2, 710, 24, 'rgba(255,255,255,.6)');
+  };
+
+  UI.drawLose = function (ctx) {
+    var pw2 = Math.min(600, W - 40);
+    panel(ctx, (W - pw2) / 2, 340, pw2, 320, 0.95);
+    SL.shadowText(ctx, 'SHOP FLOOR EMPTY', W / 2, 420, 38, '#ffffff');
+    SL.shadowText(ctx, 'The belt got away from you.', W / 2, 486, 24, 'rgba(255,255,255,.8)');
+    SL.shadowText(ctx, 'Reached ' + SL.Game.placedCount + ' items', W / 2, 542, 24, '#ffe27a');
+  };
+
+  UI.drawPause = function (ctx) {
+    var pw3 = Math.min(600, W - 40);
+    panel(ctx, (W - pw3) / 2, 360, pw3, 540, 0.95);
+    SL.shadowText(ctx, 'PAUSED', W / 2, 440, 46, '#ffffff');
+    SL.shadowText(ctx, 'Level ' + SL.Game.levelNum, W / 2, 480, 24, 'rgba(255,255,255,.7)');
+  };
+
+  UI.drawToast = function (ctx) {
+    if (this.toastT <= 0 || !this.toast) return;
+    var a = SL.clamp(this.toastT, 0, 1);
+    ctx.save();
+    ctx.globalAlpha = a;
+    SL.roundRect(ctx, W / 2 - 200, 1010, 400, 76, 24);
+    ctx.fillStyle = 'rgba(18,24,38,.92)'; ctx.fill();
+    SL.shadowText(ctx, this.toast, W / 2, 1050, 26, '#ffffff');
+    ctx.restore();
+  };
+
+  /* first-level teaching: pulse from the first belt item to its shelf */
+  UI.drawFirstHint = function (ctx) {
+    var G = SL.Game;
+    if (G.levelNum !== 1 || G.placedCount > 0 || G.ended) return;
+    var it = null;
+    for (var i = 0; i < G.items.length; i++) { if (!G.items[i].fly) { it = G.items[i]; break; } }
+    if (!it) return;
+    var rk = null;
+    for (var r = 0; r < G.racks.length; r++) { if (G.racks[r].item === it.key && !G.racks[r].done) { rk = G.racks[r]; break; } }
+    if (!rk) return;
+    var t = (this.t * 0.7) % 1;
+    var x = SL.lerp(it.x, rk.x + rk.w / 2, t);
+    var y = SL.lerp(it.y - 50, rk.y + rk.h * 0.5, t);
+    ctx.save();
+    ctx.globalAlpha = 0.75;
+    ctx.beginPath(); ctx.arc(x, y, 12, 0, 6.284);
+    ctx.fillStyle = '#ffe27a'; ctx.fill();
+    ctx.restore();
+    SL.shadowText(ctx, 'drag or tap', W / 2, 1120, 24, 'rgba(255,255,255,.85)');
+  };
+
+  /* ---------------- input ---------------- */
+  UI.hit = function (x, y) {
+    for (var i = this.buttons.length - 1; i >= 0; i--) {
+      var b = this.buttons[i];
+      if (x > b.x && x < b.x + b.w && y > b.y - 6 && y < b.y + b.h + 6) return b;
+    }
+    return null;
+  };
+
+  UI.pointerDown = function (x, y) {
+    SL.Sound.init();
+    if (this.screen === 'play') {
+      if (x > SL.W - 84 && x < SL.W - 22 && y > 22 && y < 84) { this.pause(); return; }
+      SL.Game.pointerDown(x, y);
+      return;
+    }
+    var b = this.hit(x, y);
+    if (b) { b.press = 1; this.pressed = b; SL.Sound.click(); }
+  };
+
+  UI.pointerUp = function (x, y) {
+    if (this.screen === 'play') { SL.Game.pointerUp(x, y); return; }
+    var b = this.pressed;
+    this.pressed = null;
+    if (b) {
+      b.press = 0;
+      var hit = this.hit(x, y);
+      if (hit && hit.id === b.id && b.cb) b.cb();
+    }
+  };
+
+  UI.pointerMove = function (x, y) {
+    if (this.screen === 'play') SL.Game.pointerMove(x, y);
+  };
+
+  UI.key = function (k) {
+    if (k === 'Escape' || k === 'p' || k === 'P') {
+      if (this.screen === 'play') this.pause();
+      else if (this.screen === 'pause') this.resume();
+    }
+  };
+})();
+
+/* ===== main.js ===== */
+/* Shelf Life - boot, resize, loop, pointer plumbing. */
+(function () {
+  var SL = window.SL;
+  var canvas = document.getElementById('game');
+  var ctx = canvas.getContext('2d', { alpha: false });
+  var view = { scale: 1, ox: 0, oy: 0, dpr: 1 };
+
+  function resize() {
+    var cw = window.innerWidth, ch = window.innerHeight;
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var designH = 1280;
+    var designW = SL.clamp(Math.round(designH * cw / ch), 540, 2200);
+    SL.W = designW; SL.H = designH;
+    var scale = Math.min(cw / designW, ch / designH);
+    var w = Math.round(designW * scale), h = Math.round(designH * scale);
+    canvas.style.width = w + 'px';
+    canvas.style.height = h + 'px';
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    view.scale = scale; view.dpr = dpr;
+    view.ox = 0; view.oy = 0;
+    SL.scale = scale;
+    ctx.setTransform(scale * dpr, 0, 0, scale * dpr, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', function () { setTimeout(resize, 120); });
+
+  function toDesign(clientX, clientY) {
+    var r = canvas.getBoundingClientRect();
+    return {
+      x: (clientX - r.left) / r.width * SL.W,
+      y: (clientY - r.top) / r.height * 1280
+    };
+  }
+
+  var active = { id: null };
+
+  function down(e) {
+    if (active.id !== null) return;
+    var p = toDesign(e.clientX, e.clientY);
+    active.id = e.pointerId == null ? 'm' : e.pointerId;
+    SL.Sound.init();
+    SL.UI.pointerDown(p.x, p.y);
+    if (canvas.setPointerCapture && e.pointerId != null) { try { canvas.setPointerCapture(e.pointerId); } catch (err) {} }
+  }
+  function move(e) {
+    var p = toDesign(e.clientX, e.clientY);
+    SL.UI.pointerMove(p.x, p.y);
+  }
+  function up(e) {
+    var p = toDesign(e.clientX, e.clientY);
+    active.id = null;
+    SL.UI.pointerUp(p.x, p.y);
+  }
+
+  if (window.PointerEvent) {
+    canvas.addEventListener('pointerdown', down);
+    canvas.addEventListener('pointermove', move);
+    canvas.addEventListener('pointerup', up);
+    canvas.addEventListener('pointercancel', up);
+  } else {
+    canvas.addEventListener('mousedown', function (e) { down(e); });
+    canvas.addEventListener('mousemove', function (e) { move(e); });
+    window.addEventListener('mouseup', function (e) { up(e); });
+    canvas.addEventListener('touchstart', function (e) { e.preventDefault(); var t = e.changedTouches[0]; down({ clientX: t.clientX, clientY: t.clientY }); }, { passive: false });
+    canvas.addEventListener('touchmove', function (e) { e.preventDefault(); var t = e.changedTouches[0]; move({ clientX: t.clientX, clientY: t.clientY }); }, { passive: false });
+    canvas.addEventListener('touchend', function (e) { e.preventDefault(); var t = e.changedTouches[0]; up({ clientX: t.clientX, clientY: t.clientY }); }, { passive: false });
+  }
+  canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  window.addEventListener('keydown', function (e) { SL.UI.key(e.key); });
+
+  /* ---------------- loading + loop ---------------- */
+  var boot = { t: 0, ready: false, p: 0 };
+  var last = performance.now();
+  var started = false;
+
+  function drawLoading(p) {
+    var g = ctx.createLinearGradient(0, 0, 0, 1280);
+    g.addColorStop(0, '#18324a'); g.addColorStop(1, '#0d1a24');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, SL.W, 1280);
+    SL.shadowText(ctx, 'SHELF LIFE', SL.W / 2, 580, 72, '#ffffff');
+    SL.roundRect(ctx, SL.W / 2 - 200, 660, 400, 22, 11);
+    ctx.fillStyle = 'rgba(255,255,255,.16)'; ctx.fill();
+    SL.roundRect(ctx, SL.W / 2 - 200, 660, Math.max(6, 400 * p), 22, 11);
+    ctx.fillStyle = '#ffd27a'; ctx.fill();
+  }
+
+  function frame(now) {
+    var dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+
+    if (!boot.ready) {
+      boot.t += dt;
+      boot.p = Math.min(1, boot.t / 0.7);
+      drawLoading(boot.p);
+      if (boot.p >= 1) {
+        boot.ready = true;
+        SL.Portal.loadingFinished();
+        SL.UI.setScreen('menu');
+        SL.Profile.load();
+        SL.UI.build();
+      }
+      requestAnimationFrame(frame);
+      return;
+    }
+
+    if (SL.UI.screen === 'play') SL.Game.update(dt);
+    SL.UI.draw(ctx, dt);
+    requestAnimationFrame(frame);
+  }
+
+  SL.boot = function () {
+    resize();
+    SL.Profile.load();
+    SL.Portal.init(function () {
+      started = true;
+    });
+    requestAnimationFrame(frame);
+  };
+
+  /* Attract/demo helper: auto-shelves every item, used for the trailer and QA. */
+  SL.autoplay = function (everyMs) {
+    var ms = everyMs || 240;
+    if (SL._auto) clearInterval(SL._auto);
+    SL._auto = setInterval(function () {
+      var G = SL.Game;
+      if (!G.running) return;
+      for (var i = 0; i < G.items.length; i++) {
+        var it = G.items[i];
+        if (it.fly) continue;
+        for (var r = 0; r < G.racks.length; r++) {
+          var rk = G.racks[r];
+          if (!rk.done && rk.item === it.key) {
+            G.items.splice(i, 1);
+            G.placeItem(it, rk);
+            return;
+          }
+        }
+        return;
+      }
+    }, ms);
+  };
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', SL.boot);
+  else SL.boot();
+})();
+
+</script>
+</body>
+</html>
