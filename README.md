@@ -40,19 +40,40 @@ python3 -m http.server 8080
 
 ## Structure
 
-`index.html` is the built game: one file with the CSS and all seven JS modules inlined, so the page loads with zero extra requests. The modules are kept as separate commented sections inside it, in this order:
+`index.html` is the built game: one file with the CSS and all seven JS modules inlined, so the page loads with zero extra requests. Do not edit it by hand.
 
 ```
-core.js    utilities, storage, synthesised sound
-art.js     themes, 30 vector items, drawing helpers
-levels.js  level generation and difficulty curve
-sdk.js     portal adapter (Poki wired, CrazyGames stubbed)
-game.js    belt, shelves, combos, upgrades, rendering
-ui.js      menus, level select, shop, overlays
-main.js    resize, pointer plumbing, main loop
+template.html     page shell: canvas, meta tags, Poki SDK script
+build.js          inlines style.css and the modules into index.html
+style.css         page chrome, letterboxing
+core.js           utilities, storage, synthesised sound
+art.js            themes, 30 vector items, drawing helpers
+levels.js         level generation and difficulty curve
+sdk.js            portal adapter (Poki wired, CrazyGames stubbed)
+game.js           belt, shelves, combos, upgrades, rendering
+ui.js             menus, level select, shop, overlays
+main.js           resize, pointer plumbing, main loop
 ```
 
-The page also loads the Poki SDK from Poki's CDN, which is the only external request and is required for the portal build.
+## Build
+
+Edit the source modules, then regenerate the single file:
+
+```bash
+node build.js      # writes index.html from template.html + style.css + the modules
+```
+
+No dependencies and no network: plain Node. The output is byte-for-byte deterministic, so a rebuild that changes nothing produces no diff.
+
+## Store assets
+
+```
+thumbnail-1280x720.png     static store thumbnail
+icon-512.png               square icon
+thumbnail-animated.gif     3.5s looping animated thumbnail (640x360)
+thumbnail-animated.mp4     the same loop as video
+trailer-1280x720.mp4       19s gameplay trailer, 1280x720, captured from a real session
+```
 
 ## Licence
 
